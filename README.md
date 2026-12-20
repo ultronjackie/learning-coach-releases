@@ -29,4 +29,4 @@
 
 ## 许可证
 
-[GNU GPL v3.0](LICENSE)
+[专有软件许可协议（All Rights Reserved）](LICENSE) — 仅限个人非商业使用，未经书面授权不得修改、反编译或再分发。
