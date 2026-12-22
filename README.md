@@ -31,7 +31,7 @@
 
 ## 使用说明和反馈
 
-- 每个界面怎么用：[使用说明](GUIDE.md)。其中部分内容仍按 0.61.2 编写，和新版界面可能不同。
+- 每个界面怎么用：[使用说明](GUIDE.md)
 - 遇到问题或想要新功能：在 [Issues](https://github.com/ultronjackie/learning-coach-releases/issues) 里提。
 
 ## 许可证
