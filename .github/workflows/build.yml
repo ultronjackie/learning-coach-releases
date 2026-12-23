@@ -1,0 +1,169 @@
+name: Build
+
+on:
+  schedule:
+    - cron: "23 */3 * * *"
+  workflow_dispatch:
+    inputs:
+      kind:
+        description: nightly 会直接发布到 nightly 预发布；release 只构建，不发布
+        type: choice
+        options: [nightly, release]
+        default: nightly
+      ref:
+        description: 分支、标签或提交
+        default: main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build
+
+env:
+  APP: ultronjackie/learning-coach-app
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      contents: read
+    outputs:
+      sha: ${{ steps.plan.outputs.sha }}
+      version: ${{ steps.plan.outputs.version }}
+    steps:
+      - name: Keep the schedule on
+        # GitHub turns schedules off after 60 quiet days.
+        run: gh api -X PUT "repos/$GITHUB_REPOSITORY/actions/workflows/build.yml/enable"
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ env.APP }}
+          ref: ${{ inputs.ref || 'main' }}
+          ssh-key: ${{ secrets.APP_DEPLOY_KEY }}
+          persist-credentials: false
+      - id: plan
+        env:
+          KIND: ${{ inputs.kind || 'nightly' }}
+        run: |
+          sha=$(git rev-parse HEAD)
+          if [ "$GITHUB_EVENT_NAME" = schedule ]; then
+            built=$(curl -fsSL "https://github.com/$GITHUB_REPOSITORY/releases/download/nightly/latest.json" | jq -r .commit || true)
+            if [ "$built" = "$sha" ]; then echo "没有新提交"; exit 0; fi
+          fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          if [ "$KIND" = nightly ]; then
+            echo "version=$(jq -r '.version | split(".") | "\(.[0]).\(.[1]).\((.[2] | tonumber) + 1)"' package.json)-nightly.$(date -u +%Y%m%d%H%M)" >> "$GITHUB_OUTPUT"
+          fi
+
+  build:
+    needs: plan
+    if: needs.plan.outputs.sha
+    strategy:
+      matrix:
+        include:
+          - os: windows-latest
+            args: ""
+            files: apps/desktop/src-tauri/target/release/bundle/nsis/*-setup.exe*
+          - os: macos-latest
+            args: --target universal-apple-darwin --bundles app,dmg
+            files: |
+              apps/desktop/src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg
+              apps/desktop/src-tauri/target/universal-apple-darwin/release/bundle/macos/*.app.tar.gz*
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ env.APP }}
+          ref: ${{ needs.plan.outputs.sha }}
+          ssh-key: ${{ secrets.APP_DEPLOY_KEY }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - if: runner.os == 'macOS'
+        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      # No build cache: pull requests from forks could read it, and it would hold compiled private code.
+      - run: npm ci
+      - run: npm run typecheck
+      - name: Build
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: "-"
+        run: |
+          jq -n --arg v "$VERSION" '{bundle: {createUpdaterArtifacts: true}} + (if $v == "" then {} else {version: $v} end)' > updater.json
+          npx tauri build ${{ matrix.args }} --config updater.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: built-${{ matrix.os }}
+          path: ${{ matrix.files }}
+          if-no-files-found: error
+          retention-days: 3
+
+  collect:
+    needs: [plan, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ env.APP }}
+          ref: ${{ needs.plan.outputs.sha }}
+          fetch-depth: 0
+          ssh-key: ${{ secrets.APP_DEPLOY_KEY }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: actions/download-artifact@v4
+        with:
+          path: built
+      - run: node scripts/release-files.mjs built release "$VERSION"
+      - if: env.VERSION == ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: learning-coach-release
+          path: release/*
+          if-no-files-found: error
+          retention-days: 14
+      - name: Publish nightly
+        if: env.VERSION != ''
+        run: |
+          {
+            echo "跟着开发进度自动构建的版本，新功能来得早，也更容易遇到问题。想要稳定，请用[正式版](https://github.com/$GH_REPO/releases/latest)。"
+            echo
+            echo "- Windows：LearningCoach-$VERSION-setup.exe"
+            echo "- macOS：LearningCoach-$VERSION-macos-universal.dmg"
+            echo
+            echo "装好后会跟着 nightly 自动更新，可以在 **设置 → 关于与帮助 → 更新频道** 换回正式版。"
+            echo
+            echo "## 比上一个正式版多了什么"
+            echo
+            jq -r .notes release/latest.json
+          } > notes.md
+          if ! gh release view nightly > /dev/null 2>&1; then
+            gh release create nightly --prerelease --latest=false --title nightly --notes-file notes.md
+          fi
+          # The new files go up before latest.json points to them. The version before stays for downloads in progress.
+          gh release upload nightly release/*.exe release/*.dmg release/*.tar.gz --clobber
+          gh release upload nightly release/latest.json --clobber
+          gh release edit nightly --notes-file notes.md --prerelease
+          gh release view nightly --json assets --jq '.assets[].name' > names
+          grep -oE '[0-9.]+-nightly\.[0-9]+' names | sort -u | sort -t. -k4 -n | head -n -2 | while read -r old; do
+            grep -F -- "-$old-" names | while read -r name; do gh release delete-asset nightly "$name" --yes; done
+          done
