@@ -1,5 +1,7 @@
 # Learning Coach 使用说明
 
+[English](GUIDE.en.md)
+
 适用于 1.1.0。这页讲每个界面怎么用，安装、首次打开和从旧版升级见 [README](README.md)。
 
 ## 第一次用：三步

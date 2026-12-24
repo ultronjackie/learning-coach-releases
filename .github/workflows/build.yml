@@ -155,6 +155,14 @@ jobs:
             echo "## 比上一个正式版多了什么"
             echo
             jq -r .notes release/latest.json
+            echo
+            echo "## In English"
+            echo
+            echo "Built automatically as development goes on. New features come sooner, and so do problems. For a stable app, use the [latest release](https://github.com/$GH_REPO/releases/latest). Once installed it keeps updating from nightly. To go back, open **Settings → About & Help → Update channel**."
+            echo
+            echo "New since the last release:"
+            echo
+            jq -r '.notes_en // empty' release/latest.json
           } > notes.md
           if ! gh release view nightly > /dev/null 2>&1; then
             gh release create nightly --prerelease --latest=false --title nightly --notes-file notes.md

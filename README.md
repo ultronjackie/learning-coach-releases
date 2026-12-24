@@ -1,5 +1,7 @@
 # Learning Coach
 
+[English](README.en.md)
+
 在你自己电脑上运行的学习教练：导入课件（PDF、PPT、Word、图片），它按主题板块帮你写讲解、出练习、答疑，并记下你学到哪里。课程数据存在你的电脑上。
 
 这个仓库只放安装包和使用说明，支持 Windows 和 macOS。
